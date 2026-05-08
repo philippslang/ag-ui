@@ -13,6 +13,62 @@ import (
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/types"
 )
 
+// ThreadState is the response shape for StateHandler. JSON tags match
+// the Python sibling's /agents/state endpoint so UI clients can target
+// either backend.
+type ThreadState struct {
+	ThreadID     string          `json:"threadId"`
+	ThreadExists bool            `json:"threadExists"`
+	State        map[string]any  `json:"state"`
+	Messages     []types.Message `json:"messages"`
+	Error        string          `json:"error,omitempty"`
+}
+
+// threadState looks up a thread's session and returns its filtered
+// state plus message history. Unconfigured (no SessionService /
+// AppName) or missing-session cases come back as ThreadExists=false.
+func (a *ADKAgent) threadState(ctx context.Context, threadID string) ThreadState {
+	out := ThreadState{
+		ThreadID: threadID,
+		State:    map[string]any{},
+		Messages: []types.Message{},
+	}
+	if threadID == "" {
+		out.Error = "threadId is required"
+		return out
+	}
+	if a.cfg.SessionService == nil || a.cfg.AppName == "" {
+		out.Error = "agent not configured for state retrieval (SessionService and AppName must be set)"
+		return out
+	}
+	resp, err := a.cfg.SessionService.Get(ctx, &session.GetRequest{
+		AppName:   a.cfg.AppName,
+		UserID:    a.cfg.UserID,
+		SessionID: threadID,
+	})
+	if err != nil || resp == nil || resp.Session == nil {
+		return out
+	}
+
+	out.ThreadExists = true
+	if state := resp.Session.State(); state != nil {
+		for k, v := range state.All() {
+			if strings.HasPrefix(k, "app:") || strings.HasPrefix(k, "user:") || strings.HasPrefix(k, "temp:") {
+				continue
+			}
+			out.State[k] = v
+		}
+	}
+	if evs := resp.Session.Events(); evs != nil {
+		all := make([]*session.Event, 0, evs.Len())
+		for ev := range evs.All() {
+			all = append(all, ev)
+		}
+		out.Messages = EventsToMessages(all)
+	}
+	return out
+}
+
 // snapshotEvent returns a STATE_SNAPSHOT event built from the current
 // session state, or nil if either the middleware is not configured for
 // snapshots or the session has no surface-visible state. Prefixed keys

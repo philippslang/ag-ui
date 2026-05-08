@@ -11,14 +11,12 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
-	"strings"
 
 	"google.golang.org/adk/agent"
 	"google.golang.org/adk/agent/llmagent"
@@ -30,8 +28,6 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/ag-ui-protocol/ag-ui/integrations/adk-middleware/go/pkg/aguiadk"
-	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/types"
-	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/encoding/sse"
 )
 
 const (
@@ -124,6 +120,8 @@ func deleteRecord(ctx tool.Context, args DeleteRecordArgs) (DeleteRecordResult, 
 }
 
 func main() {
+	aguiadk.ConfigureLoggingFromEnv()
+
 	apiKey := os.Getenv("GOOGLE_API_KEY")
 	if apiKey == "" {
 		log.Fatal("GOOGLE_API_KEY is required")
@@ -202,58 +200,16 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", handleRun(mw))
+	mux.Handle("/agents/state", aguiadk.StateHandler(mw))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok")
 	})
+	// http.ServeMux does longest-prefix matching, so "/" acts as the
+	// catch-all for any path not registered above.
+	mux.Handle("/", aguiadk.Handler(mw))
 
 	log.Printf("aguiadk demo listening on :%s", port)
 	if err := http.ListenAndServe(":"+port, mux); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
-	}
-}
-
-// handleRun decodes a RunAgentInput, invokes the middleware, and streams
-// AG-UI events back as Server-Sent Events.
-func handleRun(mw *aguiadk.ADKAgent) http.HandlerFunc {
-	writer := sse.NewSSEWriter()
-
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		var input types.RunAgentInput
-		if err := json.Unmarshal(body, &input); err != nil {
-			http.Error(w, "decode RunAgentInput: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Connection", "keep-alive")
-		w.WriteHeader(http.StatusOK)
-
-		accept := r.Header.Get("Accept")
-		ctx := r.Context()
-		for ev := range mw.Run(ctx, &input) {
-			var werr error
-			if strings.Contains(accept, "text/event-stream") || accept == "" {
-				werr = writer.WriteEvent(ctx, w, ev)
-			} else {
-				werr = writer.WriteEventWithNegotiation(ctx, w, ev, accept)
-			}
-			if werr != nil {
-				log.Printf("write event: %v", werr)
-				return
-			}
-		}
 	}
 }

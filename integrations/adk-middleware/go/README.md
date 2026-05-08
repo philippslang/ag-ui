@@ -14,8 +14,16 @@ Python sibling at [`integrations/adk-middleware/python`](../python).
 ## Layout
 
 ```
-pkg/aguiadk/        Library code: ADKAgent, translator, message conversion
-cmd/server/         Demo HTTP+SSE server backed by Gemini
+pkg/aguiadk/
+  agent.go              ADKAgent + Config (Runner, SessionService, PredictState)
+  translator.go         session.Event → AG-UI events (text, tools, state, reasoning)
+  messages.go           AG-UI messages → genai.Content (incl. tool-result/HITL routing)
+  client_proxy_tool.go  Frontend tools wrapped as long-running adk-go tools
+  events_to_messages.go session events → AG-UI Message list (used by StateHandler)
+  endpoint.go           Handler + StateHandler + HeaderExtractor + ExtractState hook
+  predict_state.go      PredictStateMapping helpers
+  logging.go            ConfigureLoggingFromEnv (AGUIADK_LOG_LEVEL / LOG_ROOT_LEVEL)
+cmd/server/             Demo HTTP+SSE server backed by Gemini
 ```
 
 ## Local development
@@ -43,6 +51,31 @@ GOOGLE_API_KEY=... go run ./cmd/server
 Then point an AG-UI client (e.g. the [Dojo](../../../apps/dojo)) at
 `http://localhost:8000/`.
 
+Optional environment variables:
+
+- `AGUIADK_LOG_LEVEL` — `debug` / `info` / `warn` / `error`. Falls back to
+  `LOG_ROOT_LEVEL` for parity with the Python sibling.
+- `PORT` — defaults to `8000`.
+
+## Embedding into your own server
+
+```go
+mw, _ := aguiadk.New(aguiadk.Config{Runner: r, SessionService: ss, AppName: "my-app"})
+
+mux := http.NewServeMux()
+mux.Handle("/agents/state", aguiadk.StateHandler(mw)) // optional, for thread history
+mux.Handle("/", aguiadk.Handler(mw))                  // SSE event stream
+http.ListenAndServe(":8000", mux)
+```
+
+To inject HTTP headers (e.g. an auth token) into the run state:
+
+```go
+mux.Handle("/", aguiadk.HandlerWithOptions(mw, aguiadk.HandlerOptions{
+    ExtractState: aguiadk.HeaderExtractor("Authorization", "X-Trace-Id"),
+}))
+```
+
 ## Behavior matrix
 
 | AG-UI feature                              | Status |
@@ -60,6 +93,10 @@ Then point an AG-UI client (e.g. the [Dojo](../../../apps/dojo)) at
 | HITL via adk-go `RequestConfirmation`      | ✅ done — round-trip verified for both confirm and reject paths |
 | Predictive state (`Config.PredictState` → CUSTOM event before tool call) | ✅ done, wire-format compatible with the Python sibling |
 | Streaming-consolidation dedup (Python #742) | ❌ post-MVP — `computeDelta` already de-duplicates identical text across partial+final events; explicit suppression only needed if an adk-go-specific dup is observed in practice |
+| `Handler` HTTP+SSE helper                   | ✅ done (`HandlerWithOptions`, `HeaderExtractor`, `ExtractState` hook) |
+| `StateHandler` for `/agents/state`          | ✅ done — returns `{threadId, threadExists, state, messages}` |
+| `EventsToMessages` (session events → AG-UI) | ✅ done — handles user/assistant/tool/reasoning conversion |
+| `ConfigureLoggingFromEnv`                   | ✅ done — single-level slog config; per-component levels not ported (slog uses per-handler levels) |
 
 ## Notes on adk-go vs Python ADK
 
